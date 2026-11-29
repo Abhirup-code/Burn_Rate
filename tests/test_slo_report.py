@@ -162,3 +162,10 @@ def test_every_query_uses_a_rule_sloth_records():
     source = open(r.__file__).read()
     for name in re.findall(r'f"(slo:[a-z_:]+)', source):
         assert name in RECORDED or name == "slo:sli_error:ratio_rate"
+
+
+@pytest.mark.parametrize("value", ["1.5", "-0.1", "nan"])
+def test_a_fail_below_outside_the_budget_is_refused(value):
+    with pytest.raises(SystemExit) as exit_info:
+        r.main(["--fail-below", value])
+    assert exit_info.value.code == 2

@@ -268,6 +268,19 @@ def main(argv: list[str] | None = None) -> int:
         help="What is being deployed, recorded with an override (default: $GITHUB_SHA)",
     )
     args = parser.parse_args(argv)
+    # Both options are shares of a budget. Out-of-range values were taken at face
+    # value, so --min-remaining 1.5 blocked every deploy and --warn-below 2 called
+    # every SLO low, each looking like a reliability problem rather than a typo.
+    for name, value in (
+        ("--min-remaining", args.min_remaining),
+        ("--warn-below", args.warn_below),
+    ):
+        if math.isnan(value) or not 0.0 <= value <= 1.0:
+            parser.error(f"{name} is a share of the budget from 0 to 1, not {value}")
+    if args.warn_below <= args.min_remaining:
+        parser.error(
+            "--warn-below must be above --min-remaining, or nothing can ever warn"
+        )
     who = os.environ.get("GITHUB_ACTOR") or os.environ.get("USER") or "unknown"
 
     try:

@@ -191,6 +191,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Exit 1 if any SLO has less than this share of budget left, e.g. 0.25",
     )
     args = parser.parse_args(argv)
+    if args.fail_below is not None and (
+        math.isnan(args.fail_below) or not 0.0 <= args.fail_below <= 1.0
+    ):
+        parser.error(
+            f"--fail-below is a share of the budget from 0 to 1, not {args.fail_below}"
+        )
     try:
         statuses = collect(args.prometheus, args.service)
     except (OSError, RuntimeError, ValueError, KeyError) as exc:

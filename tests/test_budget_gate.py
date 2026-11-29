@@ -317,3 +317,22 @@ def test_a_writable_job_summary_is_still_written(tmp_path, monkeypatch):
 def test_no_summary_path_is_not_an_error(monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     g.write_summary("### Deploy allowed")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--min-remaining", "1.5"],
+        ["--min-remaining", "-0.1"],
+        ["--warn-below", "2"],
+        ["--warn-below", "nan"],
+        ["--warn-below", "0.1", "--min-remaining", "0.5"],
+        ["--warn-below", "0.25", "--min-remaining", "0.25"],
+    ],
+)
+def test_a_threshold_outside_the_budget_is_refused(argv):
+    # Taken at face value, --min-remaining 1.5 blocked every deploy and --warn-below 2
+    # called every SLO low, each looking like a reliability problem rather than a typo.
+    with pytest.raises(SystemExit) as exit_info:
+        g.main(argv)
+    assert exit_info.value.code == 2
