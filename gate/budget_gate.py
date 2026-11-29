@@ -298,9 +298,18 @@ def main(argv: list[str] | None = None) -> int:
     text = report(decision)
     print(as_json(decision) if args.json else text)
     write_summary(text)
-    if decision.low and os.environ.get("GITHUB_ACTIONS") == "true":
-        # Shows up as a yellow annotation on the workflow run.
-        print(f"::warning title=Error budget running low::{decision.reason}")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # Annotations sit at the top of the run, where someone scanning a red pipeline
+        # looks first. Only the warning existed, so the least serious outcome was the
+        # one that got surfaced and a blocked deploy had to be found in the log.
+        if decision.code == BLOCK:
+            print(f"::error title=Deploy blocked::{decision.reason}")
+        elif decision.code == UNKNOWN:
+            print(f"::error title=Deploy blocked, no budget data::{decision.reason}")
+        elif decision.override:
+            print(f"::notice title=Hotfix override::{decision.reason}")
+        elif decision.low:
+            print(f"::warning title=Error budget running low::{decision.reason}")
     return decision.code
 
 

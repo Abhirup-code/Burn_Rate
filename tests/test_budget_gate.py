@@ -336,3 +336,47 @@ def test_a_threshold_outside_the_budget_is_refused(argv):
     with pytest.raises(SystemExit) as exit_info:
         g.main(argv)
     assert exit_info.value.code == 2
+
+
+def _run_with(monkeypatch, budgets, argv=()):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(g, "fetch_budgets", lambda *a, **k: budgets)
+    return g.main(list(argv))
+
+
+def test_a_blocked_deploy_is_annotated_as_an_error(monkeypatch, capsys):
+    # The only annotation used to be the warning, so the least serious outcome was the
+    # one surfaced on the run and a blocked deploy had to be found in the log.
+    code = _run_with(monkeypatch, [Budget("availability", 0.0)])
+    out = capsys.readouterr().out
+    assert code == BLOCK
+    assert "::error title=Deploy blocked::" in out
+
+
+def test_a_gate_with_no_data_is_annotated_as_an_error(monkeypatch, capsys):
+    code = _run_with(monkeypatch, [Budget("availability", float("nan"))])
+    assert code == UNKNOWN
+    assert "::error title=Deploy blocked, no budget data::" in capsys.readouterr().out
+
+
+def test_a_hotfix_override_is_annotated_as_a_notice(monkeypatch, capsys):
+    code = _run_with(
+        monkeypatch,
+        [Budget("availability", 0.0)],
+        ["--hotfix", "fixing the checkout timeout"],
+    )
+    assert code == ALLOW
+    assert "::notice title=Hotfix override::" in capsys.readouterr().out
+
+
+def test_a_low_budget_is_still_a_warning(monkeypatch, capsys):
+    code = _run_with(monkeypatch, [Budget("availability", 0.1)])
+    assert code == ALLOW
+    assert "::warning title=Error budget running low::" in capsys.readouterr().out
+
+
+def test_a_healthy_deploy_is_not_annotated(monkeypatch, capsys):
+    code = _run_with(monkeypatch, [Budget("availability", 0.8)])
+    assert code == ALLOW
+    assert "::" not in capsys.readouterr().out
