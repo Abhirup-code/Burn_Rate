@@ -123,7 +123,9 @@ def duration(seconds: float | None) -> str:
         return f"{days}d {hours}h"
     if hours:
         return f"{hours}h {minutes}m"
-    return f"{minutes}m"
+    # Anything under a minute floored to "0m", which reads as a budget already gone
+    # rather than one about to be, in the column someone checks during an incident.
+    return f"{minutes}m" if minutes else "under a minute"
 
 
 def render(service: str, statuses: list[SloStatus]) -> str:

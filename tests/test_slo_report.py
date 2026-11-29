@@ -218,3 +218,11 @@ def test_the_two_tools_agree_on_what_running_low_means():
     # The report's "low" state and the gate's --warn-below default are one idea.
     assert r.SloStatus("x", 0.995, g.LOW_BUDGET).state == "ok"
     assert r.SloStatus("x", 0.995, g.LOW_BUDGET - 0.001).state == "low"
+
+
+def test_a_budget_about_to_go_does_not_read_as_already_gone():
+    # Floored to "0m", which is the column someone checks during an incident.
+    assert r.duration(30) == "under a minute"
+    assert r.duration(59) == "under a minute"
+    assert r.duration(60) == "1m"
+    assert r.duration(None) == "not at this pace"
