@@ -42,7 +42,7 @@ class SloStatus:
 
     @property
     def state(self) -> str:
-        if self.budget_left != self.budget_left:
+        if math.isnan(self.budget_left):
             return "no data"
         if self.budget_left <= 0:
             return "spent"
@@ -158,7 +158,7 @@ def as_json(service: str, statuses: list[SloStatus]) -> str:
     """
 
     def number(x: float | None) -> float | None:
-        return None if x is None or x != x else round(x, 6)
+        return None if x is None or math.isnan(x) else round(x, 6)
 
     return json.dumps(
         {
