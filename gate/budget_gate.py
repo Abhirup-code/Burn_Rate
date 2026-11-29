@@ -142,8 +142,15 @@ def decide(
 def apply_hotfix(
     decision: Decision, reason: str | None, who: str, ref: str | None = None
 ) -> Decision:
-    """Let a blocked hotfix through, only with a reason, recording who and what."""
-    if decision.code == ALLOW or reason is None:
+    """Let a blocked hotfix through, only with a reason, recording who and what.
+
+    A hotfix overrides a spent budget and nothing else. When the gate could not reach
+    Prometheus it has not judged anything, so there is no judgement to override: letting
+    a hotfix through there turns the documented fail-closed behaviour into fail-open,
+    reachable by anyone who passes --hotfix, and the report said "allowed while the
+    budget is spent" about a budget that was never read.
+    """
+    if decision.code != BLOCK or reason is None:
         return decision
     reason = reason.strip()
     if len(reason) < 10:

@@ -262,3 +262,36 @@ def test_an_slo_with_no_budget_yet_fails_closed(prometheus, capsys):
     out = capsys.readouterr().out
     assert "no budget data yet" in out
     assert "| availability | no data |" in out
+
+
+def test_a_hotfix_does_not_override_a_gate_that_could_not_decide():
+    # Code 2 is documented as failing closed. A hotfix overrides a spent budget, and
+    # when Prometheus is unreachable there is no budget and no judgement to override.
+    unknown = g.Decision(
+        g.UNKNOWN, (), "Could not read the error budget from Prometheus: timed out"
+    )
+    after = g.apply_hotfix(unknown, "fixing the checkout timeout", "abhirup", "abc1234")
+    assert after.code == g.UNKNOWN
+    assert after.override is None
+
+
+def test_a_hotfix_does_not_override_missing_slo_data():
+    no_data = g.decide([g.Budget("availability", float("nan"))])
+    assert no_data.code == g.UNKNOWN
+    after = g.apply_hotfix(no_data, "shipping the retry fix", "abhirup")
+    assert after.code == g.UNKNOWN
+
+
+def test_the_report_does_not_claim_a_spent_budget_it_never_read():
+    unknown = g.Decision(g.UNKNOWN, (), "Could not read the error budget")
+    after = g.apply_hotfix(unknown, "fixing the checkout timeout", "abhirup")
+    assert "budget is spent" not in g.report(after)
+    assert "no data" in g.report(after)
+
+
+def test_a_hotfix_still_overrides_a_spent_budget():
+    blocked = g.decide([g.Budget("availability", 0.0)])
+    assert blocked.code == g.BLOCK
+    after = g.apply_hotfix(blocked, "fixing the checkout timeout", "abhirup", "abc1234")
+    assert after.code == g.ALLOW
+    assert after.override is not None
