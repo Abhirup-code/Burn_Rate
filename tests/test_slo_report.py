@@ -226,3 +226,33 @@ def test_a_budget_about_to_go_does_not_read_as_already_gone():
     assert r.duration(59) == "under a minute"
     assert r.duration(60) == "1m"
     assert r.duration(None) == "not at this pace"
+
+
+def test_a_prometheus_error_reply_raises(monkeypatch):
+    class Reply:
+        def read(self):
+            return b'{"status": "error", "error": "parse error"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(r.urllib.request, "urlopen", lambda *a, **k: Reply())
+    with pytest.raises(RuntimeError, match="parse error"):
+        r.query("http://127.0.0.1:9090", "up")
+
+
+def test_a_url_that_is_not_http_is_refused():
+    with pytest.raises(ValueError, match="must start with"):
+        r.query("file:///etc/passwd", "up")
+
+
+def test_a_prometheus_error_reply_exits_two(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("Prometheus query failed: parse error")
+
+    monkeypatch.setattr(r, "collect", boom)
+    assert r.main([]) == 2
+    assert "Could not read the SLOs" in capsys.readouterr().err

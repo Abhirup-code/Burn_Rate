@@ -380,3 +380,46 @@ def test_a_healthy_deploy_is_not_annotated(monkeypatch, capsys):
     code = _run_with(monkeypatch, [Budget("availability", 0.8)])
     assert code == ALLOW
     assert "::" not in capsys.readouterr().out
+
+
+class FailingPrometheus(FakePrometheus):
+    """Answers 200 with a Prometheus-level error, how a bad query comes back."""
+
+    def do_GET(self):
+        payload = json.dumps(
+            {"status": "error", "errorType": "bad_data", "error": "parse error"}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.fixture
+def failing_prometheus():
+    server = HTTPServer(("127.0.0.1", 0), FailingPrometheus)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_a_prometheus_error_reply_raises_rather_than_reading_junk(failing_prometheus):
+    # Prometheus answers 200 with status "error" for a bad query, so the HTTP code alone
+    # says nothing. Treating that body as a result would read a missing budget as zero.
+    with pytest.raises(RuntimeError, match="parse error"):
+        g.fetch_budgets(failing_prometheus, "checkout")
+
+
+def test_a_prometheus_error_reply_blocks_the_deploy(
+    failing_prometheus, monkeypatch, capsys
+):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert g.main(["--prometheus", failing_prometheus]) == UNKNOWN
+    assert "Could not read the error budget" in capsys.readouterr().out
+
+
+def test_a_url_that_is_not_http_is_refused():
+    # urlopen would happily open file:// and the gate would judge a deploy on it.
+    with pytest.raises(ValueError, match="must start with"):
+        g.fetch_budgets("file:///etc/passwd", "checkout")
