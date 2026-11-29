@@ -90,8 +90,13 @@ def collect(prometheus: str, service: str) -> list[SloStatus]:
     }
     for window in WINDOWS:
         for s, r in each(f"slo:sli_error:ratio_rate{window}{sel}"):
-            if budget.get(s.slo):
-                s.burn[window] = float(r["value"][1]) / budget[s.slo]
+            # Burn is the error rate measured against the budget. Without a budget to
+            # divide by there is no rate, which is not the same as not burning: dropping
+            # the sample printed the same dash as a window with no traffic in it.
+            denominator = budget.get(s.slo)
+            s.burn[window] = (
+                float(r["value"][1]) / denominator if denominator else math.nan
+            )
     alerts = f'ALERTS{{sloth_service="{service}", alertstate="firing"}}'
     for s, r in each(alerts):
         s.alerts.append(r["metric"].get("sloth_severity", "?"))
@@ -103,7 +108,9 @@ def pct(x: float) -> str:
 
 
 def rate(x: float | None) -> str:
-    return "–" if x is None or math.isnan(x) else f"{x:.1f}x"
+    if x is None:
+        return "–"  # no sample in this window
+    return "no data" if math.isnan(x) else f"{x:.1f}x"
 
 
 def duration(seconds: float | None) -> str:

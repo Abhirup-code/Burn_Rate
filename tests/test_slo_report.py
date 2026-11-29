@@ -192,3 +192,22 @@ def test_json_output_does_not_go_to_the_job_summary(tmp_path, monkeypatch, capsy
     )
     assert r.main(["--json"]) == 0
     assert not path.exists()
+
+
+def test_a_burn_rate_with_no_budget_to_divide_by_says_so():
+    # Dropping the sample printed the same dash as a window with no traffic, so an SLO
+    # whose error budget was missing looked like one that was not burning at all.
+    s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
+    assert r.rate(s.burn["5m"]) == "no data"
+    assert r.rate(None) == "–"
+    assert r.rate(2.5) == "2.5x"
+
+
+def test_an_unknown_burn_rate_does_not_predict_when_the_budget_runs_out():
+    s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
+    assert s.gone_in() is None
+
+
+def test_an_unknown_burn_rate_is_null_in_json():
+    s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
+    assert json.loads(r.as_json("checkout", [s]))["slos"][0]["burn"]["5m"] is None
