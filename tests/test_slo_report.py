@@ -169,3 +169,26 @@ def test_a_fail_below_outside_the_budget_is_refused(value):
     with pytest.raises(SystemExit) as exit_info:
         r.main(["--fail-below", value])
     assert exit_info.value.code == 2
+
+
+def test_the_table_goes_to_the_job_summary(tmp_path, monkeypatch, capsys):
+    # The e2e workflow was appending this by hand; a weekly --fail-below check had the
+    # table only in its log.
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    monkeypatch.setattr(
+        r, "collect", lambda *a, **k: [r.SloStatus("availability", 0.995, 0.6)]
+    )
+    assert r.main([]) == 0
+    assert "SLO report: checkout" in path.read_text()
+    assert "availability" in path.read_text()
+
+
+def test_json_output_does_not_go_to_the_job_summary(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    monkeypatch.setattr(
+        r, "collect", lambda *a, **k: [r.SloStatus("availability", 0.995, 0.6)]
+    )
+    assert r.main(["--json"]) == 0
+    assert not path.exists()

@@ -25,6 +25,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
+from gate.budget_gate import write_summary
+
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
 PERIOD_SECONDS = 30 * 86400
@@ -205,8 +207,12 @@ def main(argv: list[str] | None = None) -> int:
     if not statuses:
         print(f"No SLOs found for service {args.service!r}.", file=sys.stderr)
         return 2
-    report = as_json if args.json else render
-    print(report(args.service, statuses))
+    text = (as_json if args.json else render)(args.service, statuses)
+    print(text)
+    # The e2e workflow was piping this into the job summary by hand. A weekly cron or a
+    # CI check, which is what --fail-below is for, had the table only in its log.
+    if not args.json:
+        write_summary(text)
     if args.fail_below is None:
         return 0
     # An SLO with no data yet counts as failing: the check cannot say it is healthy.
