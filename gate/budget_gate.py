@@ -302,7 +302,11 @@ def main(argv: list[str] | None = None) -> int:
     text = report(decision)
     print(as_json(decision) if args.json else text)
     write_summary(text)
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    # Not under --json. An annotation is a line of plain text, and printing one after
+    # the document leaves stdout something json.loads cannot read. --json exists to be
+    # piped into another tool, and GITHUB_ACTIONS is always true inside a workflow, so
+    # this broke every JSON caller in CI while working perfectly on a laptop.
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not args.json:
         # Annotations sit at the top of the run, where someone scanning a red pipeline
         # looks first. Only the warning existed, so the least serious outcome was the
         # one that got surfaced and a blocked deploy had to be found in the log.

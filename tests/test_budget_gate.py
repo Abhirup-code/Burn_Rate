@@ -423,3 +423,27 @@ def test_a_url_that_is_not_http_is_refused():
     # urlopen would happily open file:// and the gate would judge a deploy on it.
     with pytest.raises(ValueError, match="must start with"):
         g.fetch_budgets("file:///etc/passwd", "checkout")
+
+
+def test_json_output_stays_parseable_inside_actions(monkeypatch, capsys):
+    # GITHUB_ACTIONS is always true inside a workflow, so an annotation printed after
+    # the document left stdout unparseable: fine on a laptop, broken in CI.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        g, "fetch_budgets", lambda *a, **k: [Budget("availability", 0.0)]
+    )
+    assert g.main(["--json"]) == BLOCK
+    out = capsys.readouterr().out
+    assert json.loads(out)["decision"] == "block"
+    assert "::" not in out
+
+
+def test_the_annotation_is_still_printed_without_json(monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        g, "fetch_budgets", lambda *a, **k: [Budget("availability", 0.0)]
+    )
+    assert g.main([]) == BLOCK
+    assert "::error title=Deploy blocked::" in capsys.readouterr().out
