@@ -32,6 +32,9 @@ QUERY = 'slo:period_error_budget_remaining:ratio{{sloth_service="{service}"}}'
 # Every SLO Sloth knows about, so a missing budget is noticed rather than skipped.
 OBJECTIVES = 'slo:objective:ratio{{sloth_service="{service}"}}'
 ALLOW, BLOCK, UNKNOWN = 0, 1, 2
+# What counts as running low on budget. Shared with the SLO report, which calls an
+# SLO "low" in its state column: two numbers for one idea drift apart unnoticed.
+LOW_BUDGET = 0.25
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,7 @@ def fetch_budgets(prometheus: str, service: str, timeout: float = 10.0) -> list[
 
 
 def decide(
-    budgets: list[Budget], min_remaining: float = 0.0, warn_below: float = 0.25
+    budgets: list[Budget], min_remaining: float = 0.0, warn_below: float = LOW_BUDGET
 ) -> Decision:
     """Blocks when any SLO has no more than min_remaining of its budget left, and
     flags SLOs under warn_below, so the team hears about it before deploys stop."""
@@ -142,8 +145,15 @@ def decide(
 def apply_hotfix(
     decision: Decision, reason: str | None, who: str, ref: str | None = None
 ) -> Decision:
-    """Let a blocked hotfix through, only with a reason, recording who and what."""
-    if decision.code == ALLOW or reason is None:
+    """Let a blocked hotfix through, only with a reason, recording who and what.
+
+    A hotfix overrides a spent budget and nothing else. When the gate could not reach
+    Prometheus it has not judged anything, so there is no judgement to override: letting
+    a hotfix through there turns the documented fail-closed behaviour into fail-open,
+    reachable by anyone who passes --hotfix, and the report said "allowed while the
+    budget is spent" about a budget that was never read.
+    """
+    if decision.code != BLOCK or reason is None:
         return decision
     reason = reason.strip()
     if len(reason) < 10:
@@ -207,10 +217,20 @@ def as_json(decision: Decision) -> str:
 
 
 def write_summary(text: str) -> None:
+    """Best effort. A job summary that cannot be written must not change the verdict.
+
+    The exit code is the whole point of this tool, and it is set after this runs. An
+    unwritable GITHUB_STEP_SUMMARY raised here, so a deploy the gate had already allowed
+    ended on a traceback and exited non-zero, which the pipeline reads as a block.
+    """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if path:
+    if not path:
+        return
+    try:
         with open(path, "a", encoding="utf-8") as f:
             f.write(text + "\n")
+    except OSError as exc:
+        print(f"Could not write the job summary: {exc}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -231,8 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--warn-below",
         type=float,
-        default=0.25,
-        help="Warn, but still allow, below this share of budget left (default 0.25)",
+        default=LOW_BUDGET,
+        help="Warn, but still allow, below this share of budget left "
+        f"(default {LOW_BUDGET})",
     )
     parser.add_argument(
         "--hotfix",
@@ -251,6 +272,19 @@ def main(argv: list[str] | None = None) -> int:
         help="What is being deployed, recorded with an override (default: $GITHUB_SHA)",
     )
     args = parser.parse_args(argv)
+    # Both options are shares of a budget. Out-of-range values were taken at face
+    # value, so --min-remaining 1.5 blocked every deploy and --warn-below 2 called
+    # every SLO low, each looking like a reliability problem rather than a typo.
+    for name, value in (
+        ("--min-remaining", args.min_remaining),
+        ("--warn-below", args.warn_below),
+    ):
+        if math.isnan(value) or not 0.0 <= value <= 1.0:
+            parser.error(f"{name} is a share of the budget from 0 to 1, not {value}")
+    if args.warn_below <= args.min_remaining:
+        parser.error(
+            "--warn-below must be above --min-remaining, or nothing can ever warn"
+        )
     who = os.environ.get("GITHUB_ACTOR") or os.environ.get("USER") or "unknown"
 
     try:
@@ -268,9 +302,22 @@ def main(argv: list[str] | None = None) -> int:
     text = report(decision)
     print(as_json(decision) if args.json else text)
     write_summary(text)
-    if decision.low and os.environ.get("GITHUB_ACTIONS") == "true":
-        # Shows up as a yellow annotation on the workflow run.
-        print(f"::warning title=Error budget running low::{decision.reason}")
+    # Not under --json. An annotation is a line of plain text, and printing one after
+    # the document leaves stdout something json.loads cannot read. --json exists to be
+    # piped into another tool, and GITHUB_ACTIONS is always true inside a workflow, so
+    # this broke every JSON caller in CI while working perfectly on a laptop.
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not args.json:
+        # Annotations sit at the top of the run, where someone scanning a red pipeline
+        # looks first. Only the warning existed, so the least serious outcome was the
+        # one that got surfaced and a blocked deploy had to be found in the log.
+        if decision.code == BLOCK:
+            print(f"::error title=Deploy blocked::{decision.reason}")
+        elif decision.code == UNKNOWN:
+            print(f"::error title=Deploy blocked, no budget data::{decision.reason}")
+        elif decision.override:
+            print(f"::notice title=Hotfix override::{decision.reason}")
+        elif decision.low:
+            print(f"::warning title=Error budget running low::{decision.reason}")
     return decision.code
 
 

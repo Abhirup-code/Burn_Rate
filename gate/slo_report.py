@@ -25,6 +25,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
+from gate.budget_gate import LOW_BUDGET, write_summary
+
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
 PERIOD_SECONDS = 30 * 86400
@@ -40,11 +42,11 @@ class SloStatus:
 
     @property
     def state(self) -> str:
-        if self.budget_left != self.budget_left:
+        if math.isnan(self.budget_left):
             return "no data"
         if self.budget_left <= 0:
             return "spent"
-        if self.budget_left < 0.25:
+        if self.budget_left < LOW_BUDGET:
             return "low"
         return "ok"
 
@@ -88,8 +90,13 @@ def collect(prometheus: str, service: str) -> list[SloStatus]:
     }
     for window in WINDOWS:
         for s, r in each(f"slo:sli_error:ratio_rate{window}{sel}"):
-            if budget.get(s.slo):
-                s.burn[window] = float(r["value"][1]) / budget[s.slo]
+            # Burn is the error rate measured against the budget. Without a budget to
+            # divide by there is no rate, which is not the same as not burning: dropping
+            # the sample printed the same dash as a window with no traffic in it.
+            denominator = budget.get(s.slo)
+            s.burn[window] = (
+                float(r["value"][1]) / denominator if denominator else math.nan
+            )
     alerts = f'ALERTS{{sloth_service="{service}", alertstate="firing"}}'
     for s, r in each(alerts):
         s.alerts.append(r["metric"].get("sloth_severity", "?"))
@@ -101,7 +108,9 @@ def pct(x: float) -> str:
 
 
 def rate(x: float | None) -> str:
-    return "–" if x is None or math.isnan(x) else f"{x:.1f}x"
+    if x is None:
+        return "–"  # no sample in this window
+    return "no data" if math.isnan(x) else f"{x:.1f}x"
 
 
 def duration(seconds: float | None) -> str:
@@ -114,7 +123,9 @@ def duration(seconds: float | None) -> str:
         return f"{days}d {hours}h"
     if hours:
         return f"{hours}h {minutes}m"
-    return f"{minutes}m"
+    # Anything under a minute floored to "0m", which reads as a budget already gone
+    # rather than one about to be, in the column someone checks during an incident.
+    return f"{minutes}m" if minutes else "under a minute"
 
 
 def render(service: str, statuses: list[SloStatus]) -> str:
@@ -149,7 +160,7 @@ def as_json(service: str, statuses: list[SloStatus]) -> str:
     """
 
     def number(x: float | None) -> float | None:
-        return None if x is None or x != x else round(x, 6)
+        return None if x is None or math.isnan(x) else round(x, 6)
 
     return json.dumps(
         {
@@ -191,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Exit 1 if any SLO has less than this share of budget left, e.g. 0.25",
     )
     args = parser.parse_args(argv)
+    if args.fail_below is not None and (
+        math.isnan(args.fail_below) or not 0.0 <= args.fail_below <= 1.0
+    ):
+        parser.error(
+            f"--fail-below is a share of the budget from 0 to 1, not {args.fail_below}"
+        )
     try:
         statuses = collect(args.prometheus, args.service)
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
@@ -199,8 +216,12 @@ def main(argv: list[str] | None = None) -> int:
     if not statuses:
         print(f"No SLOs found for service {args.service!r}.", file=sys.stderr)
         return 2
-    report = as_json if args.json else render
-    print(report(args.service, statuses))
+    text = (as_json if args.json else render)(args.service, statuses)
+    print(text)
+    # The e2e workflow was piping this into the job summary by hand. A weekly cron or a
+    # CI check, which is what --fail-below is for, had the table only in its log.
+    if not args.json:
+        write_summary(text)
     if args.fail_below is None:
         return 0
     # An SLO with no data yet counts as failing: the check cannot say it is healthy.

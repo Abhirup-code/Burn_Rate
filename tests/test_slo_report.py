@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from gate import budget_gate as g
 from gate import slo_report as r
 from tests.test_dashboard import RECORDED
 
@@ -162,3 +163,96 @@ def test_every_query_uses_a_rule_sloth_records():
     source = open(r.__file__).read()
     for name in re.findall(r'f"(slo:[a-z_:]+)', source):
         assert name in RECORDED or name == "slo:sli_error:ratio_rate"
+
+
+@pytest.mark.parametrize("value", ["1.5", "-0.1", "nan"])
+def test_a_fail_below_outside_the_budget_is_refused(value):
+    with pytest.raises(SystemExit) as exit_info:
+        r.main(["--fail-below", value])
+    assert exit_info.value.code == 2
+
+
+def test_the_table_goes_to_the_job_summary(tmp_path, monkeypatch, capsys):
+    # The e2e workflow was appending this by hand; a weekly --fail-below check had the
+    # table only in its log.
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    monkeypatch.setattr(
+        r, "collect", lambda *a, **k: [r.SloStatus("availability", 0.995, 0.6)]
+    )
+    assert r.main([]) == 0
+    assert "SLO report: checkout" in path.read_text()
+    assert "availability" in path.read_text()
+
+
+def test_json_output_does_not_go_to_the_job_summary(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    monkeypatch.setattr(
+        r, "collect", lambda *a, **k: [r.SloStatus("availability", 0.995, 0.6)]
+    )
+    assert r.main(["--json"]) == 0
+    assert not path.exists()
+
+
+def test_a_burn_rate_with_no_budget_to_divide_by_says_so():
+    # Dropping the sample printed the same dash as a window with no traffic, so an SLO
+    # whose error budget was missing looked like one that was not burning at all.
+    s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
+    assert r.rate(s.burn["5m"]) == "no data"
+    assert r.rate(None) == "–"
+    assert r.rate(2.5) == "2.5x"
+
+
+def test_an_unknown_burn_rate_does_not_predict_when_the_budget_runs_out():
+    s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
+    assert s.gone_in() is None
+
+
+def test_an_unknown_burn_rate_is_null_in_json():
+    s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
+    assert json.loads(r.as_json("checkout", [s]))["slos"][0]["burn"]["5m"] is None
+
+
+def test_the_two_tools_agree_on_what_running_low_means():
+    # The report's "low" state and the gate's --warn-below default are one idea.
+    assert r.SloStatus("x", 0.995, g.LOW_BUDGET).state == "ok"
+    assert r.SloStatus("x", 0.995, g.LOW_BUDGET - 0.001).state == "low"
+
+
+def test_a_budget_about_to_go_does_not_read_as_already_gone():
+    # Floored to "0m", which is the column someone checks during an incident.
+    assert r.duration(30) == "under a minute"
+    assert r.duration(59) == "under a minute"
+    assert r.duration(60) == "1m"
+    assert r.duration(None) == "not at this pace"
+
+
+def test_a_prometheus_error_reply_raises(monkeypatch):
+    class Reply:
+        def read(self):
+            return b'{"status": "error", "error": "parse error"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(r.urllib.request, "urlopen", lambda *a, **k: Reply())
+    with pytest.raises(RuntimeError, match="parse error"):
+        r.query("http://127.0.0.1:9090", "up")
+
+
+def test_a_url_that_is_not_http_is_refused():
+    with pytest.raises(ValueError, match="must start with"):
+        r.query("file:///etc/passwd", "up")
+
+
+def test_a_prometheus_error_reply_exits_two(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("Prometheus query failed: parse error")
+
+    monkeypatch.setattr(r, "collect", boom)
+    assert r.main([]) == 2
+    assert "Could not read the SLOs" in capsys.readouterr().err

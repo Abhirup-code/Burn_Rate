@@ -172,11 +172,11 @@ scripts/gate.sh --hotfix "Roll back release 1.4"   # a fix, recorded
 |---|---|---|
 | Every SLO has budget left | 0 | Deploy |
 | Some SLO has under 25% left | 0 | Deploy, with a warning (and a yellow annotation in GitHub Actions) |
-| Any SLO's budget is used up | 1 | Blocked, naming the SLO |
-| No data, Prometheus unreachable, or an SLO with no budget yet | 2 | Blocked: the gate fails closed |
-| Blocked, but it is the fix | 0 | `--hotfix "reason"` lets it through and records who, why, and which commit |
+| Any SLO's budget is used up | 1 | Blocked, naming the SLO (and a red annotation) |
+| No data, Prometheus unreachable, or an SLO with no budget yet | 2 | Blocked: the gate fails closed, and `--hotfix` cannot override it |
+| Blocked by a spent budget, but it is the fix | 0 | `--hotfix "reason"` lets it through and records who, why, and which commit |
 
-It prints a Markdown report and adds it to the GitHub Actions job summary. Add `--json` for a
+It prints a Markdown report and adds it to the GitHub Actions job summary, so does `scripts/slo-report.sh`. Add `--json` for a
 machine-readable answer, for example to feed a chat bot or another pipeline step:
 
 ```bash
@@ -327,7 +327,7 @@ docker run -p 8000:8000 -e CHAOS_TOKEN=change-me burn-rate
 
 - App tests cover metrics, label safety, the chaos switch, its token, its expiry, and input limits.
 - CI runs lint, tests, a container build, and a smoke test on every push. Actions are pinned to commit hashes, and the workflows have read-only permissions.
-- Python tests cover the app, the deploy gate and the SLO report (both against a fake Prometheus), and the dashboard. CI fails if coverage drops under 95%.
+- Python tests cover the app, the deploy gate and the SLO report (both against a fake Prometheus, including the replies that make them fail closed), and the dashboard. The gate and the report are at 100% line coverage; CI fails if the package drops under 95%.
 - A second workflow validates the Kubernetes manifests (kubeconform) and scripts (ShellCheck), checks the generated SLO rules match `slos/checkout.yaml`, and runs the alert unit tests. Then it **builds the whole lab on kind with the same `scripts/up.sh` you run locally**, checks that Prometheus is scraping checkout traffic with both SLOs loaded, and runs the full **game day**: real page alert, gate blocks, hotfix gets through, recovery. The game day timeline and the SLO report land in the job summary, and a short timed chaos run checks that experiments really switch themselves off.
 - The container runs as a non-root user.
 

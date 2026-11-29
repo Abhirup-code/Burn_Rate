@@ -262,3 +262,188 @@ def test_an_slo_with_no_budget_yet_fails_closed(prometheus, capsys):
     out = capsys.readouterr().out
     assert "no budget data yet" in out
     assert "| availability | no data |" in out
+
+
+def test_a_hotfix_does_not_override_a_gate_that_could_not_decide():
+    # Code 2 is documented as failing closed. A hotfix overrides a spent budget, and
+    # when Prometheus is unreachable there is no budget and no judgement to override.
+    unknown = g.Decision(
+        g.UNKNOWN, (), "Could not read the error budget from Prometheus: timed out"
+    )
+    after = g.apply_hotfix(unknown, "fixing the checkout timeout", "abhirup", "abc1234")
+    assert after.code == g.UNKNOWN
+    assert after.override is None
+
+
+def test_a_hotfix_does_not_override_missing_slo_data():
+    no_data = g.decide([g.Budget("availability", float("nan"))])
+    assert no_data.code == g.UNKNOWN
+    after = g.apply_hotfix(no_data, "shipping the retry fix", "abhirup")
+    assert after.code == g.UNKNOWN
+
+
+def test_the_report_does_not_claim_a_spent_budget_it_never_read():
+    unknown = g.Decision(g.UNKNOWN, (), "Could not read the error budget")
+    after = g.apply_hotfix(unknown, "fixing the checkout timeout", "abhirup")
+    assert "budget is spent" not in g.report(after)
+    assert "no data" in g.report(after)
+
+
+def test_a_hotfix_still_overrides_a_spent_budget():
+    blocked = g.decide([g.Budget("availability", 0.0)])
+    assert blocked.code == g.BLOCK
+    after = g.apply_hotfix(blocked, "fixing the checkout timeout", "abhirup", "abc1234")
+    assert after.code == g.ALLOW
+    assert after.override is not None
+
+
+def test_an_unwritable_job_summary_does_not_change_the_verdict(
+    tmp_path, monkeypatch, capsys
+):
+    # The summary is written after the decision is made. Raising here used to end an
+    # allowed deploy on a traceback, which a pipeline reads as a block.
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "nope" / "summary.md"))
+    g.write_summary("### Deploy allowed")
+    assert "Could not write the job summary" in capsys.readouterr().err
+
+
+def test_a_writable_job_summary_is_still_written(tmp_path, monkeypatch):
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    g.write_summary("### Deploy allowed")
+    assert "Deploy allowed" in path.read_text()
+
+
+def test_no_summary_path_is_not_an_error(monkeypatch):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    g.write_summary("### Deploy allowed")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--min-remaining", "1.5"],
+        ["--min-remaining", "-0.1"],
+        ["--warn-below", "2"],
+        ["--warn-below", "nan"],
+        ["--warn-below", "0.1", "--min-remaining", "0.5"],
+        ["--warn-below", "0.25", "--min-remaining", "0.25"],
+    ],
+)
+def test_a_threshold_outside_the_budget_is_refused(argv):
+    # Taken at face value, --min-remaining 1.5 blocked every deploy and --warn-below 2
+    # called every SLO low, each looking like a reliability problem rather than a typo.
+    with pytest.raises(SystemExit) as exit_info:
+        g.main(argv)
+    assert exit_info.value.code == 2
+
+
+def _run_with(monkeypatch, budgets, argv=()):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(g, "fetch_budgets", lambda *a, **k: budgets)
+    return g.main(list(argv))
+
+
+def test_a_blocked_deploy_is_annotated_as_an_error(monkeypatch, capsys):
+    # The only annotation used to be the warning, so the least serious outcome was the
+    # one surfaced on the run and a blocked deploy had to be found in the log.
+    code = _run_with(monkeypatch, [Budget("availability", 0.0)])
+    out = capsys.readouterr().out
+    assert code == BLOCK
+    assert "::error title=Deploy blocked::" in out
+
+
+def test_a_gate_with_no_data_is_annotated_as_an_error(monkeypatch, capsys):
+    code = _run_with(monkeypatch, [Budget("availability", float("nan"))])
+    assert code == UNKNOWN
+    assert "::error title=Deploy blocked, no budget data::" in capsys.readouterr().out
+
+
+def test_a_hotfix_override_is_annotated_as_a_notice(monkeypatch, capsys):
+    code = _run_with(
+        monkeypatch,
+        [Budget("availability", 0.0)],
+        ["--hotfix", "fixing the checkout timeout"],
+    )
+    assert code == ALLOW
+    assert "::notice title=Hotfix override::" in capsys.readouterr().out
+
+
+def test_a_low_budget_is_still_a_warning(monkeypatch, capsys):
+    code = _run_with(monkeypatch, [Budget("availability", 0.1)])
+    assert code == ALLOW
+    assert "::warning title=Error budget running low::" in capsys.readouterr().out
+
+
+def test_a_healthy_deploy_is_not_annotated(monkeypatch, capsys):
+    code = _run_with(monkeypatch, [Budget("availability", 0.8)])
+    assert code == ALLOW
+    assert "::" not in capsys.readouterr().out
+
+
+class FailingPrometheus(FakePrometheus):
+    """Answers 200 with a Prometheus-level error, how a bad query comes back."""
+
+    def do_GET(self):
+        payload = json.dumps(
+            {"status": "error", "errorType": "bad_data", "error": "parse error"}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.fixture
+def failing_prometheus():
+    server = HTTPServer(("127.0.0.1", 0), FailingPrometheus)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_a_prometheus_error_reply_raises_rather_than_reading_junk(failing_prometheus):
+    # Prometheus answers 200 with status "error" for a bad query, so the HTTP code alone
+    # says nothing. Treating that body as a result would read a missing budget as zero.
+    with pytest.raises(RuntimeError, match="parse error"):
+        g.fetch_budgets(failing_prometheus, "checkout")
+
+
+def test_a_prometheus_error_reply_blocks_the_deploy(
+    failing_prometheus, monkeypatch, capsys
+):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert g.main(["--prometheus", failing_prometheus]) == UNKNOWN
+    assert "Could not read the error budget" in capsys.readouterr().out
+
+
+def test_a_url_that_is_not_http_is_refused():
+    # urlopen would happily open file:// and the gate would judge a deploy on it.
+    with pytest.raises(ValueError, match="must start with"):
+        g.fetch_budgets("file:///etc/passwd", "checkout")
+
+
+def test_json_output_stays_parseable_inside_actions(monkeypatch, capsys):
+    # GITHUB_ACTIONS is always true inside a workflow, so an annotation printed after
+    # the document left stdout unparseable: fine on a laptop, broken in CI.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        g, "fetch_budgets", lambda *a, **k: [Budget("availability", 0.0)]
+    )
+    assert g.main(["--json"]) == BLOCK
+    out = capsys.readouterr().out
+    assert json.loads(out)["decision"] == "block"
+    assert "::" not in out
+
+
+def test_the_annotation_is_still_printed_without_json(monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        g, "fetch_budgets", lambda *a, **k: [Budget("availability", 0.0)]
+    )
+    assert g.main([]) == BLOCK
+    assert "::error title=Deploy blocked::" in capsys.readouterr().out

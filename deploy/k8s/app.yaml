@@ -34,17 +34,25 @@ spec:
                 secretKeyRef:
                   name: checkout-chaos
                   key: token
+          # Both probes get an explicit timeout. The default is one second, and this is a
+          # single replica serving continuous load generator traffic, so a slow answer is
+          # not the same as a dead process. A liveness restart is expensive here beyond the
+          # usual: the chaos switch lives in memory, so a restart silently cancels a game
+          # day in progress and the error budget simply stops burning with nothing to say
+          # why. Readiness stays quick to react, liveness is slower to conclude.
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 5
+            timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 10
-            failureThreshold: 3
+            timeoutSeconds: 3
+            failureThreshold: 6
           resources:
             requests:
               cpu: 50m
