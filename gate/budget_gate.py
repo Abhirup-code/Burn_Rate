@@ -214,10 +214,20 @@ def as_json(decision: Decision) -> str:
 
 
 def write_summary(text: str) -> None:
+    """Best effort. A job summary that cannot be written must not change the verdict.
+
+    The exit code is the whole point of this tool, and it is set after this runs. An
+    unwritable GITHUB_STEP_SUMMARY raised here, so a deploy the gate had already allowed
+    ended on a traceback and exited non-zero, which the pipeline reads as a block.
+    """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if path:
+    if not path:
+        return
+    try:
         with open(path, "a", encoding="utf-8") as f:
             f.write(text + "\n")
+    except OSError as exc:
+        print(f"Could not write the job summary: {exc}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:

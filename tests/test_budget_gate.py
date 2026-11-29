@@ -295,3 +295,25 @@ def test_a_hotfix_still_overrides_a_spent_budget():
     after = g.apply_hotfix(blocked, "fixing the checkout timeout", "abhirup", "abc1234")
     assert after.code == g.ALLOW
     assert after.override is not None
+
+
+def test_an_unwritable_job_summary_does_not_change_the_verdict(
+    tmp_path, monkeypatch, capsys
+):
+    # The summary is written after the decision is made. Raising here used to end an
+    # allowed deploy on a traceback, which a pipeline reads as a block.
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "nope" / "summary.md"))
+    g.write_summary("### Deploy allowed")
+    assert "Could not write the job summary" in capsys.readouterr().err
+
+
+def test_a_writable_job_summary_is_still_written(tmp_path, monkeypatch):
+    path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(path))
+    g.write_summary("### Deploy allowed")
+    assert "Deploy allowed" in path.read_text()
+
+
+def test_no_summary_path_is_not_an_error(monkeypatch):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    g.write_summary("### Deploy allowed")
