@@ -32,6 +32,9 @@ QUERY = 'slo:period_error_budget_remaining:ratio{{sloth_service="{service}"}}'
 # Every SLO Sloth knows about, so a missing budget is noticed rather than skipped.
 OBJECTIVES = 'slo:objective:ratio{{sloth_service="{service}"}}'
 ALLOW, BLOCK, UNKNOWN = 0, 1, 2
+# What counts as running low on budget. Shared with the SLO report, which calls an
+# SLO "low" in its state column: two numbers for one idea drift apart unnoticed.
+LOW_BUDGET = 0.25
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,7 @@ def fetch_budgets(prometheus: str, service: str, timeout: float = 10.0) -> list[
 
 
 def decide(
-    budgets: list[Budget], min_remaining: float = 0.0, warn_below: float = 0.25
+    budgets: list[Budget], min_remaining: float = 0.0, warn_below: float = LOW_BUDGET
 ) -> Decision:
     """Blocks when any SLO has no more than min_remaining of its budget left, and
     flags SLOs under warn_below, so the team hears about it before deploys stop."""
@@ -248,8 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--warn-below",
         type=float,
-        default=0.25,
-        help="Warn, but still allow, below this share of budget left (default 0.25)",
+        default=LOW_BUDGET,
+        help="Warn, but still allow, below this share of budget left "
+        f"(default {LOW_BUDGET})",
     )
     parser.add_argument(
         "--hotfix",

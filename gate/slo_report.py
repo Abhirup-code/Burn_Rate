@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from gate.budget_gate import write_summary
+from gate.budget_gate import LOW_BUDGET, write_summary
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -46,7 +46,7 @@ class SloStatus:
             return "no data"
         if self.budget_left <= 0:
             return "spent"
-        if self.budget_left < 0.25:
+        if self.budget_left < LOW_BUDGET:
             return "low"
         return "ok"
 

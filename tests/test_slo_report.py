@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from gate import budget_gate as g
 from gate import slo_report as r
 from tests.test_dashboard import RECORDED
 
@@ -211,3 +212,9 @@ def test_an_unknown_burn_rate_does_not_predict_when_the_budget_runs_out():
 def test_an_unknown_burn_rate_is_null_in_json():
     s = r.SloStatus("availability", 0.995, 0.6, burn={"5m": float("nan")})
     assert json.loads(r.as_json("checkout", [s]))["slos"][0]["burn"]["5m"] is None
+
+
+def test_the_two_tools_agree_on_what_running_low_means():
+    # The report's "low" state and the gate's --warn-below default are one idea.
+    assert r.SloStatus("x", 0.995, g.LOW_BUDGET).state == "ok"
+    assert r.SloStatus("x", 0.995, g.LOW_BUDGET - 0.001).state == "low"
