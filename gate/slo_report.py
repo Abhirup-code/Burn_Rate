@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from gate.budget_gate import LOW_BUDGET, write_summary
+from gate.budget_gate import LOW_BUDGET, cell, write_summary
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -142,8 +142,8 @@ def render(service: str, statuses: list[SloStatus]) -> str:
         burns = " | ".join(rate(s.burn.get(w)) for w in WINDOWS)
         alerts = ", ".join(sorted(set(s.alerts))) or "none"
         lines.append(
-            f"| {s.slo} | {pct(s.objective)} | {s.state} | {pct(s.budget_left)} | "
-            f"{burns} | {duration(s.gone_in())} | {alerts} |"
+            f"| {cell(s.slo)} | {pct(s.objective)} | {s.state} | "
+            f"{pct(s.budget_left)} | {burns} | {duration(s.gone_in())} | {alerts} |"
         )
     lines += [
         "",

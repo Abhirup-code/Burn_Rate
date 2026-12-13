@@ -7,6 +7,15 @@ metadata:
 spec:
   # One replica on purpose: the chaos switch lives in memory, so every request must reach the same pod.
   replicas: 1
+  # Recreate, because the default rolling update does not keep that promise. At one replica
+  # it works out to maxUnavailable 0 and maxSurge 1, so a second pod is started before the
+  # first goes away and both serve traffic for the length of the rollout. The chaos switch
+  # is per-pod, so a game day set on one of them is off on the other and the error budget
+  # burns at half the rate the experiment asked for. up.sh restarts this deployment on
+  # every run, so it happens routinely rather than rarely. A few seconds of downtime in a
+  # local lab costs nothing next to measurements that cannot be trusted.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: checkout
