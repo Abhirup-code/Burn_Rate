@@ -115,14 +115,28 @@ def create_app(
     @app.middleware("http")
     async def record(request: Request, call_next):
         start = time.perf_counter()
-        response = await call_next(request)
+        # A handler that raises instead of returning is still a failed request, and
+        # counting it only on the way out meant it was counted nowhere: the exception
+        # went past this line, Starlette turned it into a 500 for the client, and the
+        # SLI never saw it. A bug that took checkout down completely therefore read as
+        # 100% available, the budget never burned, no alert fired, and the deploy gate
+        # kept shipping on top of it. Exactly the outage this repo exists to catch.
+        try:
+            response = await call_next(request)
+        except Exception:
+            _record(request, "500", time.perf_counter() - start)
+            raise
+        _record(request, str(response.status_code), time.perf_counter() - start)
+        return response
+
+    def _record(request: Request, code: str, elapsed: float) -> None:
         route = request.scope.get("route")
         # Label by route template, not raw URL, so label values stay a small fixed set.
         path = getattr(route, "path", "unmatched")
-        if path not in UNTRACKED:
-            requests_total.labels(path, request.method, str(response.status_code)).inc()
-            duration.labels(path, request.method).observe(time.perf_counter() - start)
-        return response
+        if path in UNTRACKED:
+            return
+        requests_total.labels(path, request.method, code).inc()
+        duration.labels(path, request.method).observe(elapsed)
 
     def require_token(authorization: str = Header(default="")) -> None:
         # Without a token configured, chaos cannot be changed at all.
