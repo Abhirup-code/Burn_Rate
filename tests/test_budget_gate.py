@@ -447,3 +447,31 @@ def test_the_annotation_is_still_printed_without_json(monkeypatch, capsys):
     )
     assert g.main([]) == BLOCK
     assert "::error title=Deploy blocked::" in capsys.readouterr().out
+
+
+def test_a_hotfix_on_no_data_says_why_it_cannot_apply():
+    """It overrides a spent budget and nothing else, and saying nothing left the
+    person who passed it mid-incident guessing why it had no effect."""
+    decision = g.apply_hotfix(g.decide([]), "Rolling back the bad release", "abhirup")
+    assert decision.code == g.UNKNOWN
+    assert decision.override is None
+    assert "cannot apply here" in decision.reason
+    assert "no budget was read" in decision.reason
+
+
+def test_the_report_carries_that_explanation():
+    decision = g.apply_hotfix(g.decide([]), "Rolling back the bad release", "abhirup")
+    text = g.report(decision)
+    assert "Deploy blocked (no data)" in text
+    assert "cannot apply here" in text
+
+
+def test_an_allowed_deploy_is_not_given_a_hotfix_note():
+    allowed = g.decide([g.Budget("availability", 0.9)])
+    decision = g.apply_hotfix(allowed, "a reason long enough", "x")
+    assert decision.reason == "Every SLO has error budget left."
+    assert decision.override is None
+
+
+def test_no_hotfix_leaves_the_no_data_reason_alone():
+    assert g.apply_hotfix(g.decide([]), None, "abhirup").reason == g.decide([]).reason

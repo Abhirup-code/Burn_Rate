@@ -153,7 +153,21 @@ def apply_hotfix(
     reachable by anyone who passes --hotfix, and the report said "allowed while the
     budget is spent" about a budget that was never read.
     """
-    if decision.code != BLOCK or reason is None:
+    if reason is None:
+        return decision
+    if decision.code != BLOCK:
+        if decision.code == UNKNOWN:
+            # Saying nothing left the person who passed --hotfix during an incident to
+            # work out for themselves why their override had no effect. It had none for
+            # a good reason, and the reason belongs in the output.
+            return Decision(
+                decision.code,
+                decision.budgets,
+                decision.reason
+                + " A hotfix override cannot apply here: it overrides a spent budget,"
+                " and no budget was read. Fix the Prometheus connection, or deploy"
+                " without the gate and say so.",
+            )
         return decision
     reason = reason.strip()
     if len(reason) < 10:
