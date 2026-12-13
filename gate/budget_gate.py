@@ -60,6 +60,16 @@ class Override:
         )
 
 
+def cell(text: str) -> str:
+    """A value going into a Markdown table cell.
+
+    SLO names come from Prometheus labels, which this tool does not control. A pipe in
+    one ended the cell early, so the row grew a column, and a Markdown renderer lines
+    the rest of that row up under the wrong headings without complaining.
+    """
+    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+
+
 def short(ref: str) -> str:
     """A 40-character commit hash is noise in a report; 7 characters identify it."""
     is_hash = len(ref) == 40 and all(c in "0123456789abcdef" for c in ref.lower())
@@ -195,7 +205,7 @@ def report(decision: Decision) -> str:
     if decision.budgets:
         lines += ["| SLO | Error budget left |", "|---|---|"]
         lines += [
-            f"| {b.slo} | "
+            f"| {cell(b.slo)} | "
             f"{'no data' if math.isnan(b.remaining) else f'{b.remaining:.1%}'} |"
             for b in decision.budgets
         ]
