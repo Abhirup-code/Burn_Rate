@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from gate.budget_gate import LOW_BUDGET, cell, write_summary
+from gate.budget_gate import LOW_BUDGET, cell, worse, write_summary
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -84,7 +84,10 @@ def collect(prometheus: str, service: str) -> list[SloStatus]:
     for s, r in each(f"slo:objective:ratio{sel}"):
         s.objective = float(r["value"][1])
     for s, r in each(f"slo:period_error_budget_remaining:ratio{sel}"):
-        s.budget_left = float(r["value"][1])
+        # More than one series for an SLO means more than one copy of the service. Show
+        # the one in trouble, the same one the gate judges by.
+        seen = None if math.isnan(s.budget_left) else s.budget_left
+        s.budget_left = worse(seen, float(r["value"][1]))
     budget = {
         s.slo: float(r["value"][1]) for s, r in each(f"slo:error_budget:ratio{sel}")
     }
