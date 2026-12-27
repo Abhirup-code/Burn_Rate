@@ -23,7 +23,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
-from gate.budget_gate import LOW_BUDGET, _query, cell, worse, write_summary
+from gate.budget_gate import LOW_BUDGET, _query, cell, share, worse, write_summary
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -136,7 +136,7 @@ def render(service: str, statuses: list[SloStatus]) -> str:
         alerts = ", ".join(sorted(set(s.alerts))) or "none"
         lines.append(
             f"| {cell(s.slo)} | {pct(s.objective)} | {s.state} | "
-            f"{pct(s.budget_left)} | {burns} | {duration(s.gone_in())} | {alerts} |"
+            f"{share(s.budget_left)} | {burns} | {duration(s.gone_in())} | {alerts} |"
         )
     lines += [
         "",
@@ -149,11 +149,12 @@ def render(service: str, statuses: list[SloStatus]) -> str:
 def as_json(service: str, statuses: list[SloStatus]) -> str:
     """The same report for other tools: a weekly review script, a chat bot, a dashboard.
 
-    NaN is not valid JSON, so anything with no data yet comes back as null.
+    NaN and -Inf are not valid JSON, so anything with no data yet comes back as null,
+    and so does a budget overspent without limit. "state" tells the two apart.
     """
 
     def number(x: float | None) -> float | None:
-        return None if x is None or math.isnan(x) else round(x, 6)
+        return round(x, 6) if x is not None and math.isfinite(x) else None
 
     return json.dumps(
         {

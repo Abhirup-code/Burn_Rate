@@ -231,12 +231,16 @@ def report(decision: Decision) -> str:
     lines = [f"### {verdict}", "", decision.reason, ""]
     if decision.budgets:
         lines += ["| SLO | Error budget left |", "|---|---|"]
-        lines += [
-            f"| {cell(b.slo)} | "
-            f"{'no data' if math.isnan(b.remaining) else f'{b.remaining:.1%}'} |"
-            for b in decision.budgets
-        ]
+        lines += [f"| {cell(b.slo)} | {share(b.remaining)} |" for b in decision.budgets]
     return "\n".join(lines) + "\n"
+
+
+def share(left: float) -> str:
+    """A budget as a person would read it. -Inf is what Prometheus returns when the
+    objective is 100%: the budget is zero, so any failure overspends it entirely."""
+    if math.isnan(left):
+        return "no data"
+    return f"{left:.1%}" if math.isfinite(left) else "none (objective is 100%)"
 
 
 def as_json(decision: Decision) -> str:
@@ -256,9 +260,10 @@ def as_json(decision: Decision) -> str:
                 "ref": decision.override.ref,
                 "blocked_reason": decision.override.blocked_reason,
             },
-            # NaN (no data yet) is not valid JSON, so it becomes null.
+            # NaN (no data yet) and -Inf are not valid JSON, so they become null. The
+            # decision beside them says which it was.
             "budget_left": {
-                b.slo: None if math.isnan(b.remaining) else b.remaining
+                b.slo: b.remaining if math.isfinite(b.remaining) else None
                 for b in decision.budgets
             },
             "running_low": list(decision.low),
