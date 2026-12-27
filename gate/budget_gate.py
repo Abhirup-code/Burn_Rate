@@ -206,7 +206,9 @@ def apply_hotfix(
                 " without the gate and say so.",
             )
         return decision
-    reason = reason.strip()
+    # One line. The reason is typed into a form or passed by a script, and it goes into
+    # a log GitHub reads for commands: a second line starting "::error::" was obeyed.
+    reason = " ".join(reason.split())
     if len(reason) < 10:
         return Decision(
             decision.code,
@@ -289,6 +291,14 @@ def write_summary(text: str) -> None:
         print(f"Could not write the job summary: {exc}", file=sys.stderr)
 
 
+def annotate(level: str, title: str, message: str) -> None:
+    """A GitHub Actions annotation. % and line breaks are escaped, or the message would
+    stop at the first one and the rest be read as log output, or as another command."""
+    for raw, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        message = message.replace(raw, escaped)
+    print(f"::{level} title={title}::{message}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Block feature deploys when an SLO's error budget is used up."
@@ -367,13 +377,13 @@ def main(argv: list[str] | None = None) -> int:
         # looks first. Only the warning existed, so the least serious outcome was the
         # one that got surfaced and a blocked deploy had to be found in the log.
         if decision.code == BLOCK:
-            print(f"::error title=Deploy blocked::{decision.reason}")
+            annotate("error", "Deploy blocked", decision.reason)
         elif decision.code == UNKNOWN:
-            print(f"::error title=Deploy blocked, no budget data::{decision.reason}")
+            annotate("error", "Deploy blocked%2C no budget data", decision.reason)
         elif decision.override:
-            print(f"::notice title=Hotfix override::{decision.reason}")
+            annotate("notice", "Hotfix override", decision.reason)
         elif decision.low:
-            print(f"::warning title=Error budget running low::{decision.reason}")
+            annotate("warning", "Error budget running low", decision.reason)
     return decision.code
 
 

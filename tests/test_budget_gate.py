@@ -357,7 +357,7 @@ def test_a_blocked_deploy_is_annotated_as_an_error(monkeypatch, capsys):
 def test_a_gate_with_no_data_is_annotated_as_an_error(monkeypatch, capsys):
     code = _run_with(monkeypatch, [Budget("availability", float("nan"))])
     assert code == UNKNOWN
-    assert "::error title=Deploy blocked, no budget data::" in capsys.readouterr().out
+    assert "::error title=Deploy blocked%2C no budget data::" in capsys.readouterr().out
 
 
 def test_a_hotfix_override_is_annotated_as_a_notice(monkeypatch, capsys):
@@ -489,3 +489,19 @@ def test_a_spent_budget_blocks_even_when_another_slo_has_no_data():
 def test_missing_data_beside_a_healthy_slo_still_fails_closed():
     d = decide([Budget("availability", 0.9), Budget("latency", float("nan"))])
     assert d.code == UNKNOWN
+
+
+def test_a_hotfix_reason_cannot_write_its_own_workflow_commands():
+    """The reason goes into a log that GitHub reads line by line for commands."""
+    blocked = decide([Budget("availability", -1.0)])
+    d = g.apply_hotfix(blocked, "roll back now\n::error::forged", "me")
+    assert d.override.reason == "roll back now ::error::forged"
+    assert not any(line.startswith("::") for line in g.report(d).splitlines())
+
+
+def test_an_annotation_keeps_the_whole_message(capsys):
+    g.annotate("error", "T", "50% left\nin eu\r\n::notice::x")
+    assert (
+        capsys.readouterr().out
+        == "::error title=T::50%25 left%0Ain eu%0D%0A::notice::x\n"
+    )
