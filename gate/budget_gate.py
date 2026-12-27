@@ -32,6 +32,18 @@ from dataclasses import dataclass
 QUERY = 'slo:period_error_budget_remaining:ratio{{sloth_service="{service}"}}'
 # Every SLO Sloth knows about, so a missing budget is noticed rather than skipped.
 OBJECTIVES = 'slo:objective:ratio{{sloth_service="{service}"}}'
+
+
+def label(value: str) -> str:
+    """A value going inside the quotes of a PromQL selector.
+
+    A quote in --service closed the string early and the rest ran as PromQL. Adding
+    "or vector(1)" that way gave the gate a healthy-looking budget to approve, for a
+    service that does not exist.
+    """
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 ALLOW, BLOCK, UNKNOWN = 0, 1, 2
 # What counts as running low on budget. Shared with the SLO report, which calls an
 # SLO "low" in its state column: two numbers for one idea drift apart unnoticed.
@@ -129,10 +141,10 @@ def fetch_budgets(prometheus: str, service: str, timeout: float = 10.0) -> list[
     fails closed on it instead of quietly judging the deploy on the other SLOs.
     """
     budgets: dict[str, float] = {}
-    for r in _query(prometheus, QUERY.format(service=service), timeout):
+    for r in _query(prometheus, QUERY.format(service=label(service)), timeout):
         name = r["metric"].get("sloth_slo", "?")
         budgets[name] = worse(budgets.get(name), float(r["value"][1]))
-    for r in _query(prometheus, OBJECTIVES.format(service=service), timeout):
+    for r in _query(prometheus, OBJECTIVES.format(service=label(service)), timeout):
         budgets.setdefault(r["metric"].get("sloth_slo", "?"), math.nan)
     return [Budget(slo, left) for slo, left in budgets.items()]
 

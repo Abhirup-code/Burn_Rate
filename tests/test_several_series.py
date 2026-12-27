@@ -36,3 +36,19 @@ def test_a_copy_with_no_data_is_not_ignored(monkeypatch):
     budgets = fetch_budgets("http://x", "checkout")
     assert math.isnan(budgets[0].remaining)
     assert decide(budgets).code == UNKNOWN
+
+
+@pytest.mark.parametrize("read", [fetch_budgets, slo_report.collect])
+def test_a_service_name_cannot_add_to_the_query(monkeypatch, read):
+    sent = []
+
+    def fake(prometheus, promql, timeout=10.0):
+        sent.append(promql)
+        return []
+
+    monkeypatch.setattr(budget_gate, "_query", fake)
+    monkeypatch.setattr(slo_report, "query", fake)
+    read("http://x", 'x"} or vector(1) or up{a="')
+    assert sent
+    for promql in sent:
+        assert '="x\\"} or vector(1) or up{a=\\""' in promql

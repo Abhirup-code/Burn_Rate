@@ -23,7 +23,15 @@ import os
 import sys
 from dataclasses import dataclass, field
 
-from gate.budget_gate import LOW_BUDGET, _query, cell, share, worse, write_summary
+from gate.budget_gate import (
+    LOW_BUDGET,
+    _query,
+    cell,
+    label,
+    share,
+    worse,
+    write_summary,
+)
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -63,13 +71,14 @@ def query(prometheus: str, promql: str, timeout: float = 10.0) -> list[dict]:
 
 
 def collect(prometheus: str, service: str) -> list[SloStatus]:
-    sel = f'{{sloth_service="{service}"}}'
+    name = label(service)
+    sel = f'{{sloth_service="{name}"}}'
     slos: dict[str, SloStatus] = {}
 
     def each(promql: str):
         for r in query(prometheus, promql):
-            name = r["metric"].get("sloth_slo", "?")
-            yield slos.setdefault(name, SloStatus(name)), r
+            slo = r["metric"].get("sloth_slo", "?")
+            yield slos.setdefault(slo, SloStatus(slo)), r
 
     for s, r in each(f"slo:objective:ratio{sel}"):
         s.objective = float(r["value"][1])
@@ -90,7 +99,7 @@ def collect(prometheus: str, service: str) -> list[SloStatus]:
             s.burn[window] = (
                 float(r["value"][1]) / denominator if denominator else math.nan
             )
-    alerts = f'ALERTS{{sloth_service="{service}", alertstate="firing"}}'
+    alerts = f'ALERTS{{sloth_service="{name}", alertstate="firing"}}'
     for s, r in each(alerts):
         s.alerts.append(r["metric"].get("sloth_severity", "?"))
     return sorted(slos.values(), key=lambda s: s.slo)

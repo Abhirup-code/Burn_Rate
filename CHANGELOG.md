@@ -7,6 +7,16 @@ All notable changes to Burn Rate are listed here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- When an SLO comes back as several series, one per cluster or namespace, the gate and the report
+  use the worst one. The last one read won, so a healthy copy could hide a spent budget.
+- A spent budget blocks as spent even when another SLO has no data. It came out as "cannot
+  judge", which a hotfix cannot override, during the kind of outage hotfixes are for.
+- A reply that is not from Prometheus, or is cut short, exits 2. It crashed, which exits 1 and
+  reads as a spent budget.
+- `--json` works when an objective is 100%. The budget left is -Inf there, which is not JSON.
+- A hotfix reason is kept on one line, and annotations escape what they print, so a reason cannot
+  add workflow commands to the job log.
+- `--service` is escaped in PromQL, so a quote in it cannot change the query.
 - `--hotfix` no longer overrides exit code 2. A hotfix overrides a spent error budget; code 2
   is the gate saying it could not reach Prometheus or found no SLO data, where there is no
   judgement to override. The documented fail-closed behaviour had become fail-open for anyone
