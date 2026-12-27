@@ -20,6 +20,7 @@ with who ran it and which commit went out.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -91,11 +92,22 @@ def _query(prometheus: str, promql: str, timeout: float) -> list[dict]:
     )
     if not url.startswith(("http://", "https://")):
         raise ValueError("Prometheus URL must start with http:// or https://")
-    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (scheme checked above)
-        body = json.load(resp)
+    # Everything that can go wrong here has to come out as something main() catches. A
+    # traceback exits 1, and 1 means the budget is spent, so a proxy's login page or a
+    # connection dropped half way was reported as an SLO problem.
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (scheme checked above)
+            body = json.load(resp)
+    except http.client.HTTPException as exc:
+        raise RuntimeError(f"the reply was cut short ({exc!r})") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError("the reply was not a Prometheus answer. Is the URL right?")
     if body.get("status") != "success":
         raise RuntimeError(f"Prometheus query failed: {body.get('error', body)}")
-    return body["data"]["result"]
+    data = body.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        raise RuntimeError("the reply had no query result in it. Is the URL right?")
+    return data["result"]
 
 
 def worse(a: float | None, b: float) -> float:

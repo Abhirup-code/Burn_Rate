@@ -21,11 +21,9 @@ import json
 import math
 import os
 import sys
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 
-from gate.budget_gate import LOW_BUDGET, cell, worse, write_summary
+from gate.budget_gate import LOW_BUDGET, _query, cell, worse, write_summary
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -60,16 +58,8 @@ class SloStatus:
 
 
 def query(prometheus: str, promql: str, timeout: float = 10.0) -> list[dict]:
-    url = f"{prometheus.rstrip('/')}/api/v1/query?" + urllib.parse.urlencode(
-        {"query": promql}
-    )
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("Prometheus URL must start with http:// or https://")
-    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (scheme checked above)
-        body = json.load(resp)
-    if body.get("status") != "success":
-        raise RuntimeError(f"Prometheus query failed: {body.get('error', body)}")
-    return body["data"]["result"]
+    """The gate's own client, so the two read Prometheus and its failures alike."""
+    return _query(prometheus, promql, timeout)
 
 
 def collect(prometheus: str, service: str) -> list[SloStatus]:
