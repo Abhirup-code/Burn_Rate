@@ -137,13 +137,9 @@ def decide(
             (),
             "No SLO data in Prometheus, so the gate cannot tell if a deploy is safe.",
         )
-    # NaN means the SLO exists but has no traffic in the window yet.
-    if any(math.isnan(b.remaining) for b in budgets):
-        return Decision(
-            UNKNOWN,
-            tuple(budgets),
-            "An SLO has no budget data yet, so the gate cannot judge the deploy.",
-        )
+    # Before the check for missing data. One spent budget settles it whatever the others
+    # say, and answering "cannot judge" instead refused the hotfix override that a spent
+    # budget is meant to allow, in the middle of the outage that spent it.
     spent = [b for b in budgets if b.remaining <= min_remaining]
     if spent:
         names = ", ".join(b.slo for b in spent)
@@ -151,6 +147,13 @@ def decide(
             BLOCK,
             tuple(budgets),
             f"Error budget exhausted for: {names}. Only reliability fixes may deploy.",
+        )
+    # NaN means the SLO exists but has no traffic in the window yet.
+    if any(math.isnan(b.remaining) for b in budgets):
+        return Decision(
+            UNKNOWN,
+            tuple(budgets),
+            "An SLO has no budget data yet, so the gate cannot judge the deploy.",
         )
     low = tuple(b.slo for b in budgets if b.remaining < warn_below)
     if low:

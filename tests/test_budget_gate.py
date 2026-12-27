@@ -475,3 +475,17 @@ def test_an_allowed_deploy_is_not_given_a_hotfix_note():
 
 def test_no_hotfix_leaves_the_no_data_reason_alone():
     assert g.apply_hotfix(g.decide([]), None, "abhirup").reason == g.decide([]).reason
+
+
+def test_a_spent_budget_blocks_even_when_another_slo_has_no_data():
+    """A total outage does this: every request fails, so there is no latency to measure.
+    The gate said it could not judge, and turned the hotfix away for that reason."""
+    d = decide([Budget("availability", -0.4), Budget("latency", float("nan"))])
+    assert d.code == BLOCK
+    assert "availability" in d.reason
+    assert g.apply_hotfix(d, "roll back the bad release", "me").code == ALLOW
+
+
+def test_missing_data_beside_a_healthy_slo_still_fails_closed():
+    d = decide([Budget("availability", 0.9), Budget("latency", float("nan"))])
+    assert d.code == UNKNOWN
