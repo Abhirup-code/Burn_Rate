@@ -2,6 +2,7 @@ import json
 import re
 import threading
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -239,7 +240,7 @@ def test_a_prometheus_error_reply_raises(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-    monkeypatch.setattr(r.urllib.request, "urlopen", lambda *a, **k: Reply())
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Reply())
     with pytest.raises(RuntimeError, match="parse error"):
         r.query("http://127.0.0.1:9090", "up")
 

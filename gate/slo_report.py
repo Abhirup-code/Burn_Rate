@@ -21,11 +21,17 @@ import json
 import math
 import os
 import sys
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 
-from gate.budget_gate import LOW_BUDGET, cell, write_summary
+from gate.budget_gate import (
+    LOW_BUDGET,
+    _query,
+    cell,
+    label,
+    share,
+    worse,
+    write_summary,
+)
 
 # The windows the burn-rate alerts look at, shortest first.
 WINDOWS = ("5m", "1h", "6h", "1d", "3d")
@@ -60,31 +66,27 @@ class SloStatus:
 
 
 def query(prometheus: str, promql: str, timeout: float = 10.0) -> list[dict]:
-    url = f"{prometheus.rstrip('/')}/api/v1/query?" + urllib.parse.urlencode(
-        {"query": promql}
-    )
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("Prometheus URL must start with http:// or https://")
-    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (scheme checked above)
-        body = json.load(resp)
-    if body.get("status") != "success":
-        raise RuntimeError(f"Prometheus query failed: {body.get('error', body)}")
-    return body["data"]["result"]
+    """The gate's own client, so the two read Prometheus and its failures alike."""
+    return _query(prometheus, promql, timeout)
 
 
 def collect(prometheus: str, service: str) -> list[SloStatus]:
-    sel = f'{{sloth_service="{service}"}}'
+    name = label(service)
+    sel = f'{{sloth_service="{name}"}}'
     slos: dict[str, SloStatus] = {}
 
     def each(promql: str):
         for r in query(prometheus, promql):
-            name = r["metric"].get("sloth_slo", "?")
-            yield slos.setdefault(name, SloStatus(name)), r
+            slo = r["metric"].get("sloth_slo", "?")
+            yield slos.setdefault(slo, SloStatus(slo)), r
 
     for s, r in each(f"slo:objective:ratio{sel}"):
         s.objective = float(r["value"][1])
     for s, r in each(f"slo:period_error_budget_remaining:ratio{sel}"):
-        s.budget_left = float(r["value"][1])
+        # More than one series for an SLO means more than one copy of the service. Show
+        # the one in trouble, the same one the gate judges by.
+        seen = None if math.isnan(s.budget_left) else s.budget_left
+        s.budget_left = worse(seen, float(r["value"][1]))
     budget = {
         s.slo: float(r["value"][1]) for s, r in each(f"slo:error_budget:ratio{sel}")
     }
@@ -97,7 +99,7 @@ def collect(prometheus: str, service: str) -> list[SloStatus]:
             s.burn[window] = (
                 float(r["value"][1]) / denominator if denominator else math.nan
             )
-    alerts = f'ALERTS{{sloth_service="{service}", alertstate="firing"}}'
+    alerts = f'ALERTS{{sloth_service="{name}", alertstate="firing"}}'
     for s, r in each(alerts):
         s.alerts.append(r["metric"].get("sloth_severity", "?"))
     return sorted(slos.values(), key=lambda s: s.slo)
@@ -143,7 +145,7 @@ def render(service: str, statuses: list[SloStatus]) -> str:
         alerts = ", ".join(sorted(set(s.alerts))) or "none"
         lines.append(
             f"| {cell(s.slo)} | {pct(s.objective)} | {s.state} | "
-            f"{pct(s.budget_left)} | {burns} | {duration(s.gone_in())} | {alerts} |"
+            f"{share(s.budget_left)} | {burns} | {duration(s.gone_in())} | {alerts} |"
         )
     lines += [
         "",
@@ -156,11 +158,12 @@ def render(service: str, statuses: list[SloStatus]) -> str:
 def as_json(service: str, statuses: list[SloStatus]) -> str:
     """The same report for other tools: a weekly review script, a chat bot, a dashboard.
 
-    NaN is not valid JSON, so anything with no data yet comes back as null.
+    NaN and -Inf are not valid JSON, so anything with no data yet comes back as null,
+    and so does a budget overspent without limit. "state" tells the two apart.
     """
 
     def number(x: float | None) -> float | None:
-        return None if x is None or math.isnan(x) else round(x, 6)
+        return round(x, 6) if x is not None and math.isfinite(x) else None
 
     return json.dumps(
         {

@@ -20,6 +20,7 @@ with who ran it and which commit went out.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -31,6 +32,18 @@ from dataclasses import dataclass
 QUERY = 'slo:period_error_budget_remaining:ratio{{sloth_service="{service}"}}'
 # Every SLO Sloth knows about, so a missing budget is noticed rather than skipped.
 OBJECTIVES = 'slo:objective:ratio{{sloth_service="{service}"}}'
+
+
+def label(value: str) -> str:
+    """A value going inside the quotes of a PromQL selector.
+
+    A quote in --service closed the string early and the rest ran as PromQL. Adding
+    "or vector(1)" that way gave the gate a healthy-looking budget to approve, for a
+    service that does not exist.
+    """
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 ALLOW, BLOCK, UNKNOWN = 0, 1, 2
 # What counts as running low on budget. Shared with the SLO report, which calls an
 # SLO "low" in its state column: two numbers for one idea drift apart unnoticed.
@@ -91,11 +104,34 @@ def _query(prometheus: str, promql: str, timeout: float) -> list[dict]:
     )
     if not url.startswith(("http://", "https://")):
         raise ValueError("Prometheus URL must start with http:// or https://")
-    with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (scheme checked above)
-        body = json.load(resp)
+    # Everything that can go wrong here has to come out as something main() catches. A
+    # traceback exits 1, and 1 means the budget is spent, so a proxy's login page or a
+    # connection dropped half way was reported as an SLO problem.
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (scheme checked above)
+            body = json.load(resp)
+    except http.client.HTTPException as exc:
+        raise RuntimeError(f"the reply was cut short ({exc!r})") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError("the reply was not a Prometheus answer. Is the URL right?")
     if body.get("status") != "success":
         raise RuntimeError(f"Prometheus query failed: {body.get('error', body)}")
-    return body["data"]["result"]
+    data = body.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        raise RuntimeError("the reply had no query result in it. Is the URL right?")
+    return data["result"]
+
+
+def worse(a: float | None, b: float) -> float:
+    """The lower of two readings of one SLO, or NaN if either has no data.
+
+    Prometheus returns one series per label set, so a service running in two clusters or
+    two namespaces has two for each SLO. They were keyed by name and the last one read
+    won: a healthy copy could hide a spent one, and the gate said deploy.
+    """
+    if a is None:
+        return b
+    return math.nan if math.isnan(a) or math.isnan(b) else min(a, b)
 
 
 def fetch_budgets(prometheus: str, service: str, timeout: float = 10.0) -> list[Budget]:
@@ -104,11 +140,11 @@ def fetch_budgets(prometheus: str, service: str, timeout: float = 10.0) -> list[
     An SLO that has an objective but no budget yet comes back as NaN, so the gate
     fails closed on it instead of quietly judging the deploy on the other SLOs.
     """
-    budgets = {
-        r["metric"].get("sloth_slo", "?"): float(r["value"][1])
-        for r in _query(prometheus, QUERY.format(service=service), timeout)
-    }
-    for r in _query(prometheus, OBJECTIVES.format(service=service), timeout):
+    budgets: dict[str, float] = {}
+    for r in _query(prometheus, QUERY.format(service=label(service)), timeout):
+        name = r["metric"].get("sloth_slo", "?")
+        budgets[name] = worse(budgets.get(name), float(r["value"][1]))
+    for r in _query(prometheus, OBJECTIVES.format(service=label(service)), timeout):
         budgets.setdefault(r["metric"].get("sloth_slo", "?"), math.nan)
     return [Budget(slo, left) for slo, left in budgets.items()]
 
@@ -125,13 +161,9 @@ def decide(
             (),
             "No SLO data in Prometheus, so the gate cannot tell if a deploy is safe.",
         )
-    # NaN means the SLO exists but has no traffic in the window yet.
-    if any(math.isnan(b.remaining) for b in budgets):
-        return Decision(
-            UNKNOWN,
-            tuple(budgets),
-            "An SLO has no budget data yet, so the gate cannot judge the deploy.",
-        )
+    # Before the check for missing data. One spent budget settles it whatever the others
+    # say, and answering "cannot judge" instead refused the hotfix override that a spent
+    # budget is meant to allow, in the middle of the outage that spent it.
     spent = [b for b in budgets if b.remaining <= min_remaining]
     if spent:
         names = ", ".join(b.slo for b in spent)
@@ -139,6 +171,13 @@ def decide(
             BLOCK,
             tuple(budgets),
             f"Error budget exhausted for: {names}. Only reliability fixes may deploy.",
+        )
+    # NaN means the SLO exists but has no traffic in the window yet.
+    if any(math.isnan(b.remaining) for b in budgets):
+        return Decision(
+            UNKNOWN,
+            tuple(budgets),
+            "An SLO has no budget data yet, so the gate cannot judge the deploy.",
         )
     low = tuple(b.slo for b in budgets if b.remaining < warn_below)
     if low:
@@ -179,7 +218,9 @@ def apply_hotfix(
                 " without the gate and say so.",
             )
         return decision
-    reason = reason.strip()
+    # One line. The reason is typed into a form or passed by a script, and it goes into
+    # a log GitHub reads for commands: a second line starting "::error::" was obeyed.
+    reason = " ".join(reason.split())
     if len(reason) < 10:
         return Decision(
             decision.code,
@@ -204,12 +245,16 @@ def report(decision: Decision) -> str:
     lines = [f"### {verdict}", "", decision.reason, ""]
     if decision.budgets:
         lines += ["| SLO | Error budget left |", "|---|---|"]
-        lines += [
-            f"| {cell(b.slo)} | "
-            f"{'no data' if math.isnan(b.remaining) else f'{b.remaining:.1%}'} |"
-            for b in decision.budgets
-        ]
+        lines += [f"| {cell(b.slo)} | {share(b.remaining)} |" for b in decision.budgets]
     return "\n".join(lines) + "\n"
+
+
+def share(left: float) -> str:
+    """A budget as a person would read it. -Inf is what Prometheus returns when the
+    objective is 100%: the budget is zero, so any failure overspends it entirely."""
+    if math.isnan(left):
+        return "no data"
+    return f"{left:.1%}" if math.isfinite(left) else "none (objective is 100%)"
 
 
 def as_json(decision: Decision) -> str:
@@ -229,9 +274,10 @@ def as_json(decision: Decision) -> str:
                 "ref": decision.override.ref,
                 "blocked_reason": decision.override.blocked_reason,
             },
-            # NaN (no data yet) is not valid JSON, so it becomes null.
+            # NaN (no data yet) and -Inf are not valid JSON, so they become null. The
+            # decision beside them says which it was.
             "budget_left": {
-                b.slo: None if math.isnan(b.remaining) else b.remaining
+                b.slo: b.remaining if math.isfinite(b.remaining) else None
                 for b in decision.budgets
             },
             "running_low": list(decision.low),
@@ -255,6 +301,14 @@ def write_summary(text: str) -> None:
             f.write(text + "\n")
     except OSError as exc:
         print(f"Could not write the job summary: {exc}", file=sys.stderr)
+
+
+def annotate(level: str, title: str, message: str) -> None:
+    """A GitHub Actions annotation. % and line breaks are escaped, or the message would
+    stop at the first one and the rest be read as log output, or as another command."""
+    for raw, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        message = message.replace(raw, escaped)
+    print(f"::{level} title={title}::{message}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -335,13 +389,13 @@ def main(argv: list[str] | None = None) -> int:
         # looks first. Only the warning existed, so the least serious outcome was the
         # one that got surfaced and a blocked deploy had to be found in the log.
         if decision.code == BLOCK:
-            print(f"::error title=Deploy blocked::{decision.reason}")
+            annotate("error", "Deploy blocked", decision.reason)
         elif decision.code == UNKNOWN:
-            print(f"::error title=Deploy blocked, no budget data::{decision.reason}")
+            annotate("error", "Deploy blocked%2C no budget data", decision.reason)
         elif decision.override:
-            print(f"::notice title=Hotfix override::{decision.reason}")
+            annotate("notice", "Hotfix override", decision.reason)
         elif decision.low:
-            print(f"::warning title=Error budget running low::{decision.reason}")
+            annotate("warning", "Error budget running low", decision.reason)
     return decision.code
 
 
